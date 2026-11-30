@@ -7,6 +7,7 @@ leave the server; every log line passes through the redaction filter.
 from __future__ import annotations
 
 import hashlib
+import html
 import hmac
 import json
 import logging
@@ -190,10 +191,19 @@ class App:
             authorized = bool(json.load(open(a["token_file"], encoding="utf-8")).get("refresh_token"))
         except (OSError, ValueError):
             pass
-        return {"id": a["id"], "name": a["name"], "authorized": authorized}
+        return {"id": a["id"], "name": a["name"], "authorized": authorized,
+                "channel": a.get("channel_title") or "", "channel_id": a.get("channel_id") or ""}
+
+    def accounts_view(self) -> list[dict]:
+        """Accounts with the YouTube channel each one uploads to, and a warning when two are the same channel."""
+        out = [self.account_view(a) for a in self.store.accounts()]
+        for a in out:
+            a["same_as"] = [b["name"] for b in out if b["id"] != a["id"] and a["channel_id"] and b["channel_id"] == a["channel_id"]]
+            a["label"] = a["name"] + (f" → {a['channel']}" if a["channel"] and a["channel"] != a["name"] else "")
+        return out
 
     # ---- config for a job
-    def cfg_for(self, job: dict) -> Config:
+    def cfg_for(self, job: dict, account_id: Optional[int] = None) -> Config:
         overrides = self.store.get_overrides()
         cfg = settings.build_config(overrides, job["options"])
         if "keep_raw" not in overrides and "keep_raw" not in job["options"]:
@@ -201,16 +211,17 @@ class App:
         mode = job["options"].get("mode")
         if mode in ("auto", "review"):
             cfg.auto_upload = mode == "auto"
-        acct = self.account_for(job["options"])
+        acct = self.account_for({"account": account_id} if account_id else job["options"])
         if acct:
             cfg.youtube_token_file = acct["token_file"]
         cfg.source_file = str(job["options"].get("local_file") or "")        # set by the server only, see r_create_job
         return cfg
 
-    def make_ctx(self, job: dict) -> pipeline.Ctx:
-        cfg = self.cfg_for(job)
+    def make_ctx(self, job: dict, account_id: Optional[int] = None) -> pipeline.Ctx:
+        """account_id: upload to this account (chosen on the clip) instead of the one the job started with."""
+        cfg = self.cfg_for(job, account_id)
         jid = job["id"]
-        acct = self.account_for(job["options"])
+        acct = self.account_for({"account": account_id} if account_id else job["options"])
         aid = acct["id"] if acct else None
         last = self.store.last_scheduled(aid, to_iso(datetime.now(timezone.utc)))
 
@@ -231,7 +242,8 @@ class App:
         return pipeline.Ctx(url=job["url"], cfg=cfg, state=DBJobState(self.store, jid), tag=f"j{jid}_",
                             progress=progress, check_cancel=check_cancel, scheduler=Scheduler(cfg, last),
                             on_uploaded=on_uploaded, on_info=on_info, interactive_auth=False,
-                            fresh=bool(job["options"].get("fresh")))
+                            fresh=bool(job["options"].get("fresh")),
+                            channel=(acct or {}).get("channel_title") or (acct or {}).get("name") or "")
 
     # ---- worker
     def start_worker(self) -> None:
@@ -267,7 +279,10 @@ class App:
         self.store.update_job(jid, status="running", error="")
         status, err = "done", ""
         try:
-            ctx = self.make_ctx(job)
+            clip_account = None
+            if kind == "upload":                        # the channel picked on the clip wins over the job's
+                clip_account = (DBJobState(self.store, jid).clip(cid) or {}).get("account")
+            ctx = self.make_ctx(job, clip_account)
             if kind == "pipeline":
                 self.store.update_job(jid, options={k: v for k, v in job["options"].items() if k != "fresh"})
                 res = pipeline.run_job(ctx)
@@ -334,11 +349,13 @@ class App:
                           "look_defaults": {"tweet_text": title, "caption_text": m.get("cover_text") or c.get("hook") or title}, "status": cs.get("status", "planned"), "error": cs.get("error", ""),
                           "meta": cs.get("meta"), "captions": cs.get("captions", []), "caption_notes": cs.get("caption_notes", []),
                           "publish_at": cs.get("publish_at"), "youtube_id": cs.get("youtube_id"), "mode": cs.get("mode"),
+                          "account": cs.get("account"), "uploaded_to": cs.get("uploaded_to", ""),
                           "video_url": f"/media/{jid}/{c['id']}.mp4?v={int(os.path.getmtime(f))}" if f and os.path.isfile(f) else None})
         return {"id": jid, "url": job["url"], "title": job["title"], "status": job["status"], "stage": job["stage"],
                 "progress": job["progress"], "message": job["message"], "error": job["error"], "options": job["options"],
                 "created": job["created"], "updated": job["updated"], "info": data.get("info"),
                 "language": data.get("language"), "engine": data.get("transcript_engine"), "clips": clips,
+                "account_id": (self.account_for(job["options"]) or {}).get("id"),
                 "make": data.get("make") or job["options"].get("make_mode") or "ai", "range": data.get("range"),
                 "own_file": bool((data.get("info") or {}).get("local_file") or job["options"].get("local_file")),
                 "busy": bool(self.store.pending_tasks(jid))}
@@ -620,7 +637,7 @@ def r_status(req):
     free = shutil.disk_usage(app.data_dir).free // (1024 * 1024)
     return 200, {"version": VERSION, "queue": len(app.store.pending_tasks()), "gemini_key": bool(cfg.gemini_api_key),
                  "groq_key": bool(cfg.groq_api_key), "youtube_secrets": os.path.isfile(cfg.youtube_client_secrets),
-                 "accounts": [app.account_view(a) for a in app.store.accounts()], "disk_free_mb": free,
+                 "accounts": app.accounts_view(), "disk_free_mb": free,
                  "lan": app.lan}
 
 
@@ -662,7 +679,9 @@ def r_save_preset(req):
     name = str(req.json().get("name", "")).strip()[:40]
     if not name:
         raise HttpError(400, "Give the preset a name")
-    req.app.store.save_preset(name, req.app.store.get_overrides())
+    given = req.json().get("settings")             # a "look" saves only the choices it was given
+    ov = settings.clean_overrides(given) if isinstance(given, dict) else req.app.store.get_overrides()
+    req.app.store.save_preset(name, ov)
     return 200, {"presets": req.app.store.presets()}
 
 
@@ -970,9 +989,20 @@ def r_rerender_all(req, jid):
 @route("POST", r"/api/jobs/(\d+)/clips/(clip\d+)/upload")
 def r_upload_clip(req, jid, cid):
     body = req.json()
+    _, state = get_clip(req, jid, cid)
     if "publish_at" in body:
-        _, state = get_clip(req, jid, cid)
         state.update_clip(cid, publish_at=parse_publish_at(body["publish_at"]) or None)
+    acct = req.app.store.account(int(body["account"])) if str(body.get("account") or "").isdigit() else None
+    if body.get("account") and not acct:
+        raise HttpError(400, "That YouTube account does not exist")
+    if acct:
+        try:
+            ok = bool(json.load(open(acct["token_file"], encoding="utf-8")).get("refresh_token"))
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            raise HttpError(409, f"{acct['name']} is not signed in. Sign in under Settings > YouTube accounts first.")
+        state.update_clip(cid, account=acct["id"])
     return queue_clip_task(req, jid, cid, "upload", status="upload_queued")
 
 
@@ -1004,7 +1034,7 @@ def r_media(req, jid, cid):
 # ============================================================================ routes: accounts
 @route("GET", "/api/accounts")
 def r_accounts(req):
-    return 200, {"accounts": [req.app.account_view(a) for a in req.app.store.accounts()]}
+    return 200, {"accounts": req.app.accounts_view()}
 
 
 @route("POST", "/api/accounts")
@@ -1062,7 +1092,7 @@ def _page(title: str, msg: str, ok: bool) -> bytes:
     color = "#0B6E6E" if ok else "#C0392B"
     return (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{title}</title><body style='font:16px system-ui;padding:32px;max-width:32rem;margin:auto'>"
-            f"<h2 style='color:{color}'>{title}</h2><p>{msg}</p><p><a href='/#/accounts'>Back to the app</a></p>").encode()
+            f"<h2 style='color:{color}'>{title}</h2><p>{msg}</p><p><a href='/#/settings/accounts'>Back to the app</a></p>").encode()
 
 
 @route("GET", "/oauth/callback", public=True)
@@ -1078,12 +1108,19 @@ def r_oauth_callback(req):
         return None
     acct = app.store.account(aid)
     try:
-        youtube_uploader.web_flow_finish(flow, req.q["code"], acct["token_file"])
+        ch = youtube_uploader.web_flow_finish(flow, req.q["code"], acct["token_file"])
     except Exception as e:
         log.error("OAuth failed: %s", redact(e))
         req.h._send(400, _page("Sign-in failed", "Google rejected the sign-in. Check the app's test users and try again.", False), "text/html; charset=utf-8")
         return None
-    req.h._send(200, _page("Signed in", f"Account <b>{acct['name']}</b> can now upload.", True), "text/html; charset=utf-8")
+    app.store.set_account_channel(aid, (ch or {}).get("id", ""), (ch or {}).get("title", ""))
+    twin = [a["name"] for a in app.accounts_view() if a["id"] != aid and ch and a["channel_id"] == ch["id"]]
+    msg = f"<b>{acct['name']}</b> will upload to the channel <b>{html.escape(ch['title'])}</b>." if ch else (
+        f"<b>{acct['name']}</b> is signed in, but the channel name could not be read.")
+    if twin:
+        msg += (f"<br><br><b>Careful:</b> {html.escape(', '.join(twin))} is the same channel. If you wanted a different one, "
+                "sign in again and, on the Google screen, choose the other account (or the other channel).")
+    req.h._send(200, _page("Signed in", msg, not twin), "text/html; charset=utf-8")
     return None
 
 

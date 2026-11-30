@@ -218,7 +218,7 @@ async function pageCreate(view, _p, token) {
   const opts = { mode: "review", account: S.accounts[0] && S.accounts[0].id };
   const COMMON = ["template", "tweet_name", "tweet_handle", "tweet_avatar", "caption_enabled", "caption_mode", "caption_language", "caption_style",
     "intro_hook", "clip_count", "clip_durations", "part_seconds", "part_badge", "part_word", "part_total", "part_color",
-    "max_height", "live_minutes", "clip_finder"];
+    "max_height", "live_minutes", "clip_finder", "logo_file", "logo_position", "logo_size"];
   const state = {};
   const reset = () => COMMON.forEach((k) => (state[k] = Array.isArray(v()[k]) ? v()[k].join(",") : v()[k]));
   reset();
@@ -236,7 +236,7 @@ async function pageCreate(view, _p, token) {
       stage.classList.add("busy");
       try {
         const ov = {};
-        for (const [k, val] of Object.entries(diff())) if (/^(caption_|template|tweet_|intro_|part_(badge|word|total|color))/.test(k)) ov[k] = val;
+        for (const [k, val] of Object.entries(diff())) if (/^(caption_|template|tweet_|intro_|logo_|part_(badge|word|total|color))/.test(k)) ov[k] = val;
         const blob = await api("POST", "/api/preview", { overrides: ov, parts: pick.make === "parts" }, { blob: true });
         if (my !== seq || token !== routeToken) return;
         const u = URL.createObjectURL(blob); stageImg.src = u;
@@ -245,13 +245,22 @@ async function pageCreate(view, _p, token) {
       stage.classList.remove("busy");
     }, 300);
   }
-  const set = (k, val) => { state[k] = val; preview(); summary(); defaultsBtn.disabled = !Object.keys(diff()).length; };
+  const set = (k, val) => { state[k] = val; preview(); summary(); syncAll(); defaultsBtn.disabled = !Object.keys(diff()).length; };
 
   // ---- small widgets
   const segment = (label, choices, get, put) => {
     const box = h("div", { class: "seg", role: "group", "aria-label": label });
     const paint = () => box.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.k === get())));
     choices.forEach(([k, l]) => box.append(h("button", { type: "button", "data-k": k, text: l, onclick: () => { put(k); paint(); } })));
+    paint();
+    const w = h("div", { class: "stack", style: "gap:6px" }, h("div", { class: "l muted small", text: label }), box);
+    w.repaint = paint;
+    return w;
+  };
+  const optionList = (label, rows, get, put) => {   // big tappable rows with a short explanation each
+    const box = h("div", { class: "opts", role: "group", "aria-label": label });
+    const paint = () => box.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.k === String(get()))));
+    rows.forEach(([k, t, d]) => box.append(h("button", { type: "button", "data-k": k, onclick: () => { put(k); paint(); } }, h("b", { text: t }), h("span", { text: d }))));
     paint();
     return h("div", { class: "stack", style: "gap:6px" }, h("div", { class: "l muted small", text: label }), box);
   };
@@ -337,31 +346,90 @@ async function pageCreate(view, _p, token) {
   const makeCards = h("div", { class: "pick" });
   const paintMake = () => { makeCards.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.k === pick.make)));
     aiBox.classList.toggle("hidden", pick.make !== "ai"); partsBox.classList.toggle("hidden", pick.make !== "parts");
-    partLook.classList.toggle("hidden", pick.make !== "parts"); hookRow.classList.toggle("hidden", pick.make !== "ai"); estimate(); preview(); summary(); };
+    syncAll(); estimate(); preview(); summary(); };
   [["ai", "Best moments", "Gemini finds the strongest parts. Needs a Gemini key."], ["parts", "Equal parts", "Cut the video into Part 1, Part 2, Part 3... No AI."]]
     .forEach(([k, t, d]) => makeCards.append(h("button", { type: "button", class: "choice", "data-k": k, onclick: () => { pick.make = k; paintMake(); } }, h("b", { text: t }), h("span", { text: d }))));
 
   // ================= Step 3: the look
+  const LOOK_KEYS = ["template", "caption_enabled", "caption_mode", "caption_style", "intro_hook"];
+  const LOOK_SAVE = [...LOOK_KEYS, "caption_language", "tweet_name", "tweet_handle", "tweet_avatar", "logo_file", "logo_position", "logo_size"];
+  const BUILTIN = [
+    { name: "Classic", note: "Blurred background, word captions", s: { template: "blur", caption_enabled: true, caption_mode: "words", caption_style: "karaoke", intro_hook: false } },
+    { name: "Tweet card", note: "White screen, title as a tweet", s: { template: "tweet", caption_enabled: true, caption_mode: "words", caption_style: "minimal", intro_hook: false } },
+    { name: "Follows the face", note: "Full screen, tracks the speaker", s: { template: "face", caption_enabled: true, caption_mode: "words", caption_style: "bold", intro_hook: false } },
+    { name: "Simple", note: "Plain black, small captions", s: { template: "black", caption_enabled: true, caption_mode: "words", caption_style: "minimal", intro_hook: false } },
+    { name: "Big bold", note: "Heavy text and an opening hook", s: { template: "blur", caption_enabled: true, caption_mode: "words", caption_style: "bold", intro_hook: true } },
+    { name: "No captions", note: "Just the video", s: { template: "blur", caption_enabled: false, caption_mode: "words", caption_style: "karaoke", intro_hook: false } },
+  ];
+  const dflt = (k) => (Array.isArray(v()[k]) ? v()[k].join(",") : v()[k]);
+  const lookList = () => [...BUILTIN.map((b) => ({ ...b, own: false })),
+    ...Object.entries(S.presets || {}).map(([name, p]) => ({ name, note: "Your look", own: true, s: Object.fromEntries(LOOK_SAVE.filter((k) => k in p).map((k) => [k, p[k]])) }))];
+  const lookMatches = (l) => LOOK_KEYS.every((k) => String(state[k]) === String(k in l.s ? l.s[k] : dflt(k)));
+  const looksEl = h("div", { class: "looks", role: "group", "aria-label": "Looks" });
+  function drawLooks() {
+    looksEl.replaceChildren(...lookList().map((l) => h("div", { class: "lk" },
+      h("button", { type: "button", class: "tile", "data-look": l.name, "aria-pressed": String(lookMatches(l)), onclick: () => applyLook(l) }, h("b", { text: l.name }), h("span", { text: l.note })),
+      l.own ? h("button", { type: "button", class: "x ghost", "aria-label": "Delete the look " + l.name, text: "×", onclick: guard(async () => {
+        if (!confirm("Delete the look " + l.name + "?")) return;
+        const r = await api("DELETE", "/api/presets/" + encodeURIComponent(l.name)); S.presets = r.presets; drawLooks(); }) }) : null)));
+  }
+  function applyLook(l) {
+    for (const k of LOOK_KEYS) state[k] = k in l.s ? l.s[k] : dflt(k);
+    for (const k of LOOK_SAVE) if (!LOOK_KEYS.includes(k) && k in l.s) state[k] = l.s[k];
+    drawFine(); captions.repaint(); syncAll(); preview(); summary(); defaultsBtn.disabled = !Object.keys(diff()).length;
+  }
+
   const capMode = () => (state.caption_enabled ? state.caption_mode : "off");
+  const CAP_HELP = { words: "Each word shows as it is spoken.", single: "One fixed line of text for the whole clip.", off: "No text is added to the video." };
+  const capNote = h("div", { class: "note" });
   const captions = segment("Captions", [["words", "Word by word"], ["single", "One line"], ["off", "Off"]], capMode, (k) => {
     state.caption_enabled = k !== "off"; if (k !== "off") state.caption_mode = k; set("caption_enabled", state.caption_enabled); });
-  const template = segment("Template", [["blur", "Blurred"], ["tweet", "Tweet card"], ["black", "Black"], ["face", "Face follow"]], () => state.template, (k) => { set("template", k); syncLook(); });
-  const who = h("div", { class: "stack soft" },
-    h("div", { class: "small muted", text: "Shown on the tweet card. You can change it for each clip later." }),
-    h("div", { class: "grid2" }, field("tweet_name", "Name"), field("tweet_handle", "Handle"), field("tweet_avatar", "Picture")));
-  const syncLook = () => who.classList.toggle("hidden", state.template !== "tweet");
-  syncLook();
-  const hookRow = h("label", { class: "check" }, fieldInput(S.by.intro_hook, state.intro_hook, (x) => set("intro_hook", x)), h("span", { text: "Show the hook text in the first seconds" }));
+
+  let who, hookRow, capFine;
   const partLook = h("div", { class: "stack soft hidden" },
     h("label", { class: "check" }, fieldInput(S.by.part_badge, state.part_badge, (x) => set("part_badge", x)), h("span", { text: "Show Part 1, Part 2... at the top-left" })),
-    h("div", { class: "note", text: "On the Tweet card template the part number is part of the card text instead." }),
+    h("div", { class: "note", text: "On the Tweet card layout the part number is part of the card text instead." }),
     h("div", { class: "grid2" }, field("part_word", "Word"), field("part_color", "Badge colour")),
     h("label", { class: "check" }, fieldInput(S.by.part_total, state.part_total, (x) => set("part_total", x)), h("span", { text: "Show the total (Part 1/5)" })));
-  const defaultsBtn = h("button", { type: "button", class: "sm", disabled: true, text: "Save as my defaults", onclick: guard(async () => {
+  const fineBody = h("div", { class: "stack" });
+  function drawFine() {
+    who = h("div", { class: "stack soft" },
+      h("div", { class: "small muted", text: "Shown on the tweet card. You can change it for each clip later." }),
+      h("div", { class: "grid2" }, field("tweet_name", "Name"), field("tweet_handle", "Handle"), field("tweet_avatar", "Picture")));
+    hookRow = h("label", { class: "check" }, fieldInput(S.by.intro_hook, state.intro_hook, (x) => set("intro_hook", x)), h("span", { text: "Show the hook text in the first seconds" }));
+    capFine = h("div", { class: "stack" },
+      optionList("Caption style", [["karaoke", "Karaoke", "The spoken word is highlighted"], ["bold", "Bold creator", "Large, heavy letters"], ["minimal", "Minimal", "Small, clean text"],
+        ["neon", "Neon", "Bright glowing colour"], ["podcast", "Podcast", "Quiet style for talks"]], () => state.caption_style, (k) => set("caption_style", k)),
+      field("caption_language", "Caption language"));
+    fineBody.replaceChildren(
+      optionList("Layout", [["blur", "Blurred background", "The video fills the screen"], ["tweet", "Tweet card", "White screen, the clip title shown as a tweet"],
+        ["black", "Plain black", "The video centred on black"], ["face", "Follow the face", "Full screen, the frame follows the speaker"]], () => state.template, (k) => set("template", k)),
+      who, capFine, hookRow,
+      h("div", { class: "stack" }, field("logo_file", "Logo"), h("div", { class: "grid2" }, field("logo_position"), field("logo_size"))),
+      h("a", { class: "small", href: "#/settings", text: "Fonts, colours, music and the end screen are in Settings" }));
+    syncAll();
+  }
+  function syncAll() {
+    if (!who) return;
+    who.classList.toggle("hidden", state.template !== "tweet");
+    capFine.classList.toggle("hidden", capMode() === "off");
+    hookRow.classList.toggle("hidden", pick.make !== "ai");
+    partLook.classList.toggle("hidden", pick.make !== "parts");
+    capNote.textContent = CAP_HELP[capMode()];
+    drawLooks();
+  }
+  const fine = h("details", { class: "fine" }, h("summary", { text: "Fine-tune (optional)" }), fineBody);
+  const defaultsBtn = h("button", { type: "button", class: "sm", disabled: true, text: "Use as my default", onclick: guard(async () => {
     const d = diff(); if (!Object.keys(d).length) return;
     const r = await api("PUT", "/api/settings", { overrides: { ...S.overrides, ...d } });
-    S.overrides = r.overrides; S.values = r.values; reset(); defaultsBtn.disabled = true;
-    toast("Saved. New clips start from these."); }) });
+    S.overrides = r.overrides; S.values = r.values; reset(); defaultsBtn.disabled = true; drawFine(); captions.repaint();
+    toast("Saved. New clips start from this look."); }) });
+  const saveLook = h("button", { type: "button", class: "sm", text: "Save as a look", onclick: guard(async () => {
+    const name = (prompt("Name this look") || "").trim(); if (!name) return;
+    const r = await api("POST", "/api/presets", { name, settings: Object.fromEntries(LOOK_SAVE.map((k) => [k, state[k]])) });
+    S.presets = r.presets; drawLooks(); toast("Saved the look " + name); }) });
+  stage.addEventListener("click", () => lookpick.classList.toggle("zoom"));
+  const lookpick = h("div", { class: "lookpick" }, h("div", { class: "stagecol" }, stage, h("div", { class: "small muted", text: "Tap to enlarge" })), looksEl);
   const MODE_HELP = { review: "Clips wait for you to check and upload them.", auto: "Clips upload and schedule as soon as they are ready." };
   const modeHelp = h("div", { class: "note", text: MODE_HELP.review });
   const mode = segment("After rendering", [["review", "Review first"], ["auto", "Upload automatically"]], () => opts.mode, (k) => { opts.mode = k; modeHelp.textContent = MODE_HELP[k]; summary(); });
@@ -369,15 +437,16 @@ async function pageCreate(view, _p, token) {
   // ---- more options (everything else for this video), kept out of the way
   const fresh = h("input", { type: "checkbox" });
   const vis = h("select", {}, S.by.publish_mode.choices.map(([k, l]) => option(k, l, k === v().publish_mode)));
-  const acct = S.accounts.length > 1 ? h("label", { class: "f" }, h("span", { class: "l", text: "YouTube account" }),
-    h("select", { onchange: (e) => (opts.account = Number(e.target.value)) }, S.accounts.map((a) => option(a.id, a.name + (a.authorized ? "" : " (not signed in)"), a.id === opts.account)))) : null;
+  const acct = S.accounts.length > 1 ? h("label", { class: "f" }, h("span", { class: "l", text: "Upload to channel" }),
+    h("select", { onchange: (e) => (opts.account = Number(e.target.value)) }, S.accounts.map((a) => option(a.id, a.label + (a.authorized ? "" : " (not signed in)"), a.id === opts.account))),
+    h("span", { class: "note", text: "You can pick a different channel again on each clip, right before uploading." })) : null;
   const more = h("dialog", { class: "sheet" }, h("div", { class: "in" },
     h("h2", { text: "More options for this video" }),
     field("max_height", "Download quality"),
     field("clip_finder", "How Gemini finds clips"),
     field("live_minutes", "Live stream: use the last"),
     h("div", { class: "note", text: "A stream that is still running is saved up to this moment, then clips are cut from it." }),
-    h("label", { class: "f" }, h("span", { class: "l", text: "Visibility on YouTube" }), vis), acct,
+    h("label", { class: "f" }, h("span", { class: "l", text: "Visibility on YouTube" }), vis),
     h("label", { class: "check" }, fresh, h("span", { text: "Ignore the saved transcript and clip plan for this video" })),
     h("div", { class: "row", style: "justify-content:flex-end" }, h("button", { type: "button", class: "primary", text: "Done", onclick: () => more.close() }))));
 
@@ -422,11 +491,10 @@ async function pageCreate(view, _p, token) {
       h("div", { class: "panel" }, srcTabs, linkBox, fileBoxWrap,
         h("label", { class: "check" }, rangeChk, h("span", { text: "Use only part of the video" })), rangeBox)),
     step(2, "What should I make?", "Choose one.", makeCards, aiBox, partsBox),
-    step(3, "Make it yours", "The preview uses the same renderer as your clips.",
-      h("div", { class: "look" },
-        h("div", { class: "stagecol" }, stage, h("div", { class: "small muted", style: "text-align:center", text: "Sample frame" }), defaultsBtn),
-        h("div", { class: "panel" }, template, who, captions,
-          h("div", { class: "grid2" }, field("caption_language"), field("caption_style")), hookRow, partLook, mode, modeHelp))),
+    step(3, "Pick a look", "Tap one. The preview uses the same renderer as your clips.",
+      lookpick, captions, capNote, partLook, fine,
+      h("div", { class: "row" }, saveLook, defaultsBtn),
+      h("div", { class: "panel stack" }, mode, modeHelp, acct)),
     more,
     h("div", { class: "actionbar" }, h("div", { class: "in" }, sumEl,
       h("button", { type: "button", class: "ghost sm", text: "More", onclick: () => more.showModal() }),
@@ -438,7 +506,7 @@ async function pageCreate(view, _p, token) {
       h("a", { class: "gear", href: "#/settings" }, ico("M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z", "M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"), "Settings")),
     missing.length ? h("div", { class: "card small", style: "margin-bottom:14px;border-color:var(--warn)" }, missing.map((m) => h("div", { text: m }))) : null,
     form);
-  paintSrc(); drawFile(); paintMake(); summary();
+  paintSrc(); drawFile(); drawFine(); paintMake(); summary();
 }
 
 // ---------------------------------------------------------------- Clips list
@@ -553,14 +621,27 @@ async function pageJob(view, [id], token) {
       : h("div", { class: "ph", text: c.status === "rendering" ? "Rendering..." : c.status === "render_failed" ? "Render failed" : "Not rendered yet" }));
 
     const regen = h("input", { type: "checkbox" });
+    // which YouTube channel this clip goes to: chosen here, every time, so it can never go somewhere unexpected
+    const accts = S.accounts.map((a) => ({ ...a, short: a.channel || a.name }));
+    const chan = h("select", { onchange: () => repaintUpload() },
+      accts.map((a) => option(a.id, a.label + (a.authorized ? "" : " (not signed in)"), a.id === (c.account || job.account_id))));
+    const chosen = () => accts.find((a) => a.id === Number(chan.value)) || accts.find((a) => a.id === (c.account || job.account_id)) || accts[0] || { id: 0, name: "?", short: "?", authorized: false };
+    const sameWarn = () => { const a = chosen(); return a.same_as && a.same_as.length ? h("div", { class: "note warn", text: `${a.name} and ${a.same_as.join(", ")} are the same YouTube channel. Check Settings > YouTube channels.` }) : null; };
+    const repaintUpload = () => { const b = card.el.querySelector("[data-upload]"); if (b) b.textContent = (pub.value ? "Upload and schedule to " : "Upload to ") + chosen().short; };
     const actions = meta && h("div", { class: "stack" },
       h("div", { class: "row" },
         h("button", { text: "Save edits", disabled: busy, onclick: guard(async () => { await save(); toast("Saved"); await refresh(true); }) }),
         h("button", { text: "Re-render", disabled: busy, onclick: guard(async () => { await save(); await api("POST", `/api/jobs/${id}/clips/${c.id}/rerender`, { regenerate_captions: regen.checked }); await refresh(true); }) }),
         h("label", { class: "check small" }, regen, h("span", { text: "Redo captions (use after changing language)" }))),
+      c.status === "uploaded" ? null : h("label", { class: "f" }, h("span", { class: "l", text: "Upload to channel" }),
+        S.accounts.length > 1 ? chan : h("b", { text: (S.accounts[0] || {}).label || "no account" })),
+      sameWarn(),
       h("div", { class: "row" },
-        c.status === "uploaded" ? null : h("button", { class: "primary", disabled: busy || !c.video_url, text: pub.value ? "Upload and schedule" : "Upload at next free slot", onclick: guard(async () => {
-          await save(); await api("POST", `/api/jobs/${id}/clips/${c.id}/upload`, pub.value ? { publish_at: toIso(pub.value) } : {}); toast("Upload queued"); await refresh(true); }) }),
+        c.status === "uploaded" ? null : h("button", { class: "primary", "data-upload": "1", disabled: busy || !c.video_url, text: (pub.value ? "Upload and schedule to " : "Upload to ") + chosen().short, onclick: guard(async () => {
+          const a = chosen();
+          if (!a.authorized) throw new Error(a.name + " is not signed in. Sign in under Settings > YouTube channels.");
+          await save(); await api("POST", `/api/jobs/${id}/clips/${c.id}/upload`, { account: a.id, ...(pub.value ? { publish_at: toIso(pub.value) } : {}) });
+          toast("Upload queued to " + a.short); await refresh(true); }) }),
         h("button", { class: "danger ghost", disabled: busy, text: "Discard clip", onclick: guard(async () => {
           if (!confirm("Discard this clip and delete its file?")) return;
           await api("POST", `/api/jobs/${id}/clips/${c.id}/discard`); await refresh(true); }) })));
@@ -569,6 +650,7 @@ async function pageJob(view, [id], token) {
       h("div", { class: "row" }, h("h3", { class: "grow", text: `${c.part ? "" : c.id.replace("clip", "Clip ") + " · "}${fmtTime(c.start)}–${fmtTime(c.end)} · ${Math.round(c.duration)}s` }), c.part_label ? h("span", { class: "partbadge", text: c.part_label }) : h("span", { class: "pill", text: "Score " + c.score }), pill(c.status)),
       c.reason && !c.part ? h("div", { class: "small muted", text: c.reason }) : null,
       c.error ? h("div", { class: "small", style: "color:var(--bad)", text: c.error }) : null,
+      c.status === "uploaded" && c.uploaded_to ? h("div", { class: "small", text: "Uploaded to channel: " + c.uploaded_to }) : null,
       c.status === "uploaded" && c.youtube_id ? h("div", {}, h("a", { href: "https://youtu.be/" + c.youtube_id, target: "_blank", rel: "noopener noreferrer", text: "Open on YouTube" }),
         c.publish_at ? h("span", { class: "muted", text: " · goes public " + when(c.publish_at) }) : null) : null,
       meta && h("label", { class: "f" }, h("span", { class: "l", text: "Title" }), title),
@@ -620,6 +702,10 @@ const ico = (...paths) => {                      // SVG needs its own namespace,
 async function pageSettings(view, parts, token) {
   const sub = parts[0];
   if (sub === "look") return pageStyle(view, [], token);
+  if (sub === "brand") return pageStyle(view, [], token, { title: "Logo and branding", groups: ["Logo and end screen"], keys: ["tweet_name", "tweet_handle", "tweet_avatar"],
+    intro: "Your logo, where it sits, the tweet card name and the end screen. Saved for every new video." });
+  if (sub === "sound") return pageStyle(view, [], token, { title: "Music and sound", groups: ["Audio"], intro: "Background music and how the sound is cleaned up. Saved for every new video." });
+  if (sub === "captions") return pageStyle(view, [], token, { title: "Captions", groups: ["Captions"], intro: "Colours, size, position and fonts. The quick choices (on or off, style, language) are on New clips." });
   if (sub === "accounts") return pageAccounts(view);
   if (sub === "system") return pageSetup(view);
   if (sub === "videos") return pageVideos(view);
@@ -628,8 +714,11 @@ async function pageSettings(view, parts, token) {
   const row = (href, icon, title, text) => h("a", { href }, h("div", { class: "ic" }, icon), h("div", {}, h("b", { text: title }), h("small", { text })), h("span", { class: "go", text: "›" }));
   view.replaceChildren(h("header", { class: "page" }, h("h1", { text: "Settings" })),
     h("div", { class: "hub" },
-      row("#/settings/look", ico("M4 7h10M18 7h2M4 17h2M10 17h10", "M16 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM8 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"), "Look and defaults", "Captions, fonts, logo, music, outro, quality, clip rules. Saved for every new video."),
-      row("#/settings/accounts", ico("M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M4 21c1-4 4-6 8-6s7 2 8 6"), "YouTube accounts", `${S.accounts.length} channel${S.accounts.length === 1 ? "" : "s"}. Sign in, add or rename.`),
+      row("#/settings/brand", ico("M4 5h16v14H4z", "M8 15l3-4 2 3 2-2 3 3"), "Logo and branding", "Upload your logo, choose its corner, set the tweet card name and the end screen."),
+      row("#/settings/sound", ico("M9 18V6l10-2v12", "M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z"), "Music and sound", "Background music, volume, even loudness, cut silences."),
+      row("#/settings/captions", ico("M4 6h16v12H4z", "M8 11h3M13 11h3M8 14h8"), "Captions", "Colours, size, position, fonts."),
+      row("#/settings/look", ico("M4 7h10M18 7h2M4 17h2M10 17h10", "M16 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM8 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"), "All settings", "Every option, including clip rules, publishing and AI. Saved presets live here."),
+      row("#/settings/accounts", ico("M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M4 21c1-4 4-6 8-6s7 2 8 6"), "YouTube channels", `${S.accounts.length} channel${S.accounts.length === 1 ? "" : "s"}. Sign in, add or rename.`),
       row("#/settings/videos", ico("M4 6h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4z", "M18 10l4-2v8l-4-2"), "My videos", vids.videos.length ? `${vids.videos.length} file${vids.videos.length === 1 ? "" : "s"} you added.` : "Files you added to cut clips from."),
       row("#/settings/system", ico("M5 12l4 4 10-10"), "System", "Health check, storage, password, dark or light.")));
 }
@@ -659,7 +748,7 @@ async function pageVideos(view) {
 }
 
 // ---------------------------------------------------------------- Style
-async function pageStyle(view, _p, token) {
+async function pageStyle(view, _p, token, cfg = {}) {
   await loadAssets();
   const draft = {};
   const merged = () => ({ ...S.overrides, ...draft });
@@ -744,7 +833,7 @@ async function pageStyle(view, _p, token) {
 
   function build() {
     const groups = [];
-    for (const f of S.schema) { let g = groups.find((x) => x[0] === f.group); if (!g) groups.push((g = [f.group, []])); g[1].push(f); }
+    for (const f of S.schema) { if (cfg.groups && !cfg.groups.includes(f.group) && !(cfg.keys || []).includes(f.key)) continue; let g = groups.find((x) => x[0] === f.group); if (!g) groups.push((g = [f.group, []])); g[1].push(f); }
     const vals = cur(), ov = merged();
     const wasOpen = new Set([...groupsEl.querySelectorAll("details.grp[open]")].map((d) => d.firstChild.textContent));
     const first = !groupsEl.children.length;
@@ -757,16 +846,16 @@ async function pageStyle(view, _p, token) {
           changed && !(f.key in draft) ? h("button", { type: "button", class: "reset", text: "Reset", title: "Back to default", onclick: guard(async () => {
             const r = await api("POST", "/api/settings/reset", { keys: [f.key] }); S.overrides = r.overrides; S.values = r.values; build(); preview(); }) }) : null);
       };
-      return h("details", { class: "grp", open: first ? gi === 0 : wasOpen.has(name) }, h("summary", { text: name }),
+      return h("details", { class: "grp", open: first ? (cfg.groups ? true : gi === 0) : wasOpen.has(name) }, h("summary", { text: name }),
         h("div", { class: "fields" }, basic.map(one)),
         adv.length ? h("details", { style: "padding:0 14px 14px" }, h("summary", { class: "small muted", style: "cursor:pointer;padding:6px 0", text: "Advanced" }), h("div", { class: "fields", style: "padding:10px 0 0" }, adv.map(one))) : null,
         name === "Captions" ? fontsEl : null);
     }));
   }
 
-  view.replaceChildren(back(), h("header", { class: "page" }, h("h1", { text: "Look and defaults" })),
-    h("p", { class: "small muted", style: "margin:0 0 14px", text: "The most used choices are on New clips. Everything here is the default for each new video, and the preview uses the real renderer. Clips you already made pick up changes when you press Re-render." }), datalist,
-    h("div", { class: "styler" }, h("div", { class: "stagecol stack" }, stage, h("div", { class: "small muted", style: "text-align:center", text: "Sample frame. Real videos use the same caption style and logo." }), presetsEl),
+  view.replaceChildren(back(), h("header", { class: "page" }, h("h1", { text: cfg.title || "All settings" })),
+    h("p", { class: "small muted", style: "margin:0 0 14px", text: cfg.intro || "Everything here is the default for each new video. The most used choices are also on New clips. Clips you already made pick up changes when you press Re-render." }), datalist,
+    h("div", { class: "styler" }, h("div", { class: "stagecol stack" }, stage, h("div", { class: "small muted", style: "text-align:center", text: "Sample frame. Real videos use the same caption style and logo." }), cfg.groups ? null : presetsEl),
       h("div", {}, groupsEl, saveBar)));
   build(); drawFonts(); drawPresets(); preview();
 }
@@ -777,17 +866,19 @@ async function pageAccounts(view) {
     const [{ accounts }, status] = await Promise.all([api("GET", "/api/accounts"), api("GET", "/api/status")]);
     S.accounts = accounts; S.status = status;
     const name = h("input", { type: "text", placeholder: "Channel name, e.g. Main channel", maxlength: 40 });
-    view.replaceChildren(back(), h("header", { class: "page" }, h("h1", { text: "YouTube accounts" })),
+    view.replaceChildren(back(), h("header", { class: "page" }, h("h1", { text: "YouTube channels" })),
       status.youtube_secrets ? null : h("div", { class: "card small", style: "margin-bottom:14px;border-color:var(--warn)", text: "client_secret.json was not found next to the app. Download the OAuth client from Google Cloud and put it there first." }),
       h("div", { class: "card flat" }, accounts.map((a) => h("div", { class: "job" },
         h("div", { class: "row" }, h("div", { class: "t grow", text: a.name }), h("span", { class: "pill " + (a.authorized ? "done" : "failed"), text: a.authorized ? "Signed in" : "Not signed in" })),
+        a.authorized ? h("div", { class: "small", text: a.channel ? "Uploads to channel: " + a.channel : "Channel name unknown. Press Sign in again to read it." }) : null,
+        a.same_as && a.same_as.length ? h("div", { class: "note warn", text: `Same channel as ${a.same_as.join(", ")}. If that is not what you want: Sign in again, and on the Google screen pick the other account or channel.` }) : null,
         h("div", { class: "row" },
           h("button", { class: "sm primary", text: a.authorized ? "Sign in again" : "Sign in with Google", onclick: guard(async () => { const r = await api("POST", `/api/accounts/${a.id}/auth`); location.href = r.url; }) }),
           h("button", { class: "sm", text: "Rename", onclick: guard(async () => { const n = prompt("New name", a.name); if (!n) return; await api("PUT", `/api/accounts/${a.id}`, { name: n }); await draw(); }) }),
           accounts.length > 1 ? h("button", { class: "sm danger ghost", text: "Remove", onclick: guard(async () => { if (!confirm("Remove " + a.name + "?")) return; await api("DELETE", `/api/accounts/${a.id}`); await draw(); }) }) : null)))),
       h("div", { class: "card stack", style: "margin-top:14px" }, h("h3", { text: "Add another channel" }),
         h("div", { class: "row" }, h("div", { class: "grow" }, name), h("button", { text: "Add", onclick: guard(async () => { await api("POST", "/api/accounts", { name: name.value }); await draw(); }) })),
-        h("div", { class: "small muted", text: "Each Google account you sign in with must be listed under Test users on the OAuth consent screen. Signing in opens Google, then returns here." })));
+        h("div", { class: "small muted", text: "Sign in once per channel. On the Google screen choose the account, and if it asks, the channel. The channel name is shown here afterwards so you can check it. Each Google account must be listed under Test users on the OAuth consent screen." })));
   };
   await draw();
 }

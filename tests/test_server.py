@@ -346,8 +346,8 @@ def test_job_runs_to_review_and_edits_are_saved(env, monkeypatch):
     seen = {}
     real = webapp.App.cfg_for
 
-    def spy(self, job):
-        cfg = real(self, job)
+    def spy(self, job, account_id=None):
+        cfg = real(self, job, account_id)
         seen["cfg"] = cfg
         return cfg
     monkeypatch.setattr(webapp.App, "cfg_for", spy)
@@ -626,3 +626,15 @@ def test_stopping_the_app_does_not_leave_the_cancel_flag_set(tmp_path):
     app.stop()
     assert not CANCEL_EVENT.is_set()
     assert run([sys.executable, "-c", "print('ok')"]).stdout.strip() == "ok"       # later subprocesses still run
+
+
+def test_a_look_saves_only_the_choices_it_is_given(env):
+    app, c, _ = env
+    s, d = c.j("PUT", "/api/settings", {"overrides": {"zoom": 0.1}})
+    assert s == 200
+    s, d = c.j("POST", "/api/presets", {"name": "Neon", "settings": {"template": "black", "caption_style": "neon"}})
+    assert s == 200 and d["presets"]["Neon"] == {"template": "black", "caption_style": "neon"}     # not the zoom
+    s, d = c.j("POST", "/api/presets", {"name": "Bad", "settings": {"template": "nope"}})
+    assert s == 400
+    s, d = c.j("POST", "/api/presets", {"name": "All"})                                             # old behaviour: all saved settings
+    assert s == 200 and d["presets"]["All"] == {"zoom": 0.1}

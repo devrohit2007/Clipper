@@ -152,9 +152,9 @@ def test_settings_hub_and_old_links_still_work(site):
     pg = browser.new_page(viewport={"width": 390, "height": 800})
     pg.goto(url + "#/settings")
     pg.wait_for_selector(".hub")
-    assert pg.locator(".hub a").count() == 4
+    assert pg.locator(".hub a").count() == 7
     pg.goto(url + "#/style")                                           # old address
-    pg.wait_for_selector("text=Look and defaults")
+    pg.wait_for_selector("h1:has-text('All settings')")
     assert pg.url.endswith("#/settings/look")
     pg.goto(url + "#/setup")
     pg.wait_for_selector("text=Health check")
@@ -170,3 +170,60 @@ def test_no_horizontal_scroll_on_a_phone(site):
             pg.goto(url + route)
             pg.wait_for_timeout(600)
         assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), route
+
+
+def test_a_look_sets_layout_and_captions_in_one_tap(site):
+    url, browser, vid = site
+    pg, errs = open_page(browser, url)
+    sent = capture_job_post(pg)
+    pg.click("button[data-look='Tweet card']")
+    assert pg.get_attribute("button[data-look='Tweet card']", "aria-pressed") == "true"
+    pg.click("button[data-look='No captions']")
+    assert pg.get_attribute("button[data-look='Tweet card']", "aria-pressed") == "false"
+    assert pg.get_attribute(".seg button[data-k=off]", "aria-pressed") == "true"
+    assert pg.is_hidden("text=Caption style")                       # nothing to style when captions are off
+    pg.click(".seg button[data-k=words]")                          # the 3-way control and the tiles stay in step
+    assert pg.get_attribute("button[data-look='No captions']", "aria-pressed") == "false"
+    pg.click("button[data-look='Big bold']")
+    pg.fill("input[type=url]", "https://youtu.be/abc")
+    pg.click("button:has-text('Make clips')")
+    pg.wait_for_url("**/#/job/7")
+    o = sent["body"]["options"]
+    assert o["caption_style"] == "bold" and o["intro_hook"] is True and o.get("caption_enabled", True) is True
+    assert errs == []
+
+
+def test_fine_tune_follows_the_look_and_a_look_can_be_saved_and_deleted(site):
+    url, browser, vid = site
+    pg, errs = open_page(browser, url)
+    pg.click("button[data-look='Tweet card']")
+    pg.click("details.fine > summary")
+    assert pg.is_visible("text=Shown on the tweet card")
+    pg.click("button[data-look='Classic']")
+    assert pg.is_hidden("text=Shown on the tweet card")
+    pg.click(".opts button:has-text('Neon')")
+    assert pg.get_attribute("button[data-look='Classic']", "aria-pressed") == "false"
+    pg.once("dialog", lambda d: d.accept("My neon"))
+    pg.click("button:has-text('Save as a look')")
+    pg.wait_for_selector("button[data-look='My neon'][aria-pressed=true]")
+    pg.click("button[data-look='Big bold']")
+    pg.click("button[data-look='My neon']")
+    assert pg.get_attribute(".opts button:has-text('Neon')", "aria-pressed") == "true"
+    pg.once("dialog", lambda d: d.accept())
+    pg.click("button[aria-label='Delete the look My neon']")
+    pg.wait_for_selector("button[data-look='My neon']", state="detached")
+    assert errs == []
+
+
+def test_settings_pages_are_split_by_topic(site):
+    url, browser, vid = site
+    pg = browser.new_page(viewport={"width": 390, "height": 800})
+    pg.goto(url + "#/settings/brand")
+    pg.wait_for_selector("h1:has-text('Logo and branding')")
+    assert pg.is_visible("text=Logo position") and pg.is_hidden("text=Characters per line")
+    pg.goto(url + "#/settings/sound")
+    pg.wait_for_selector("text=Background music")
+    assert pg.is_hidden("text=Logo position")
+    pg.goto(url + "#/settings/captions")
+    pg.wait_for_selector("text=Characters per line")
+    assert pg.is_hidden("text=Background music")

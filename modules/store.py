@@ -41,6 +41,10 @@ class Store:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with self.conn() as c:
             c.executescript(SCHEMA)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}
+            for col in ("channel_id", "channel_title"):                  # added later: which YouTube channel a sign-in is
+                if col not in cols:
+                    c.execute(f"ALTER TABLE accounts ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             c.execute("INSERT OR IGNORE INTO kv VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
 
     @contextmanager
@@ -107,6 +111,10 @@ class Store:
         with self.conn() as c:
             return c.execute("INSERT INTO accounts (name, token_file, created) VALUES (?,?,?)",
                              (name, token_file, time.time())).lastrowid
+
+    def set_account_channel(self, aid: int, channel_id: str, title: str) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE accounts SET channel_id=?, channel_title=? WHERE id=?", (channel_id, title, aid))
 
     def rename_account(self, aid: int, name: str) -> None:
         with self.conn() as c:

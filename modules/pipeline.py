@@ -38,6 +38,7 @@ class Ctx:
     on_uploaded: Optional[Callable] = None          # on_uploaded(clip_id, publish_at, youtube_id)
     on_info: Optional[Callable] = None
     interactive_auth: bool = True
+    channel: str = ""                               # name of the YouTube channel uploads go to (shown on the clip)
     fresh: bool = False
     _client: object = field(default=None, repr=False)
 
@@ -596,7 +597,7 @@ def upload_clip(ctx: Ctx, info: dict, clip_id: str, service, publish_at: Optiona
                                                      privacy=privacy, title_suffix=cfg.title_suffix),
         ctx.state, clip_id, cleanup=[work])
     if ok:
-        ctx.state.update_clip(clip_id, publish_at=when, privacy=privacy)
+        ctx.state.update_clip(clip_id, publish_at=when, privacy=privacy, uploaded_to=ctx.channel)
         if when and ctx.scheduler is not None:
             ctx.scheduler.commit(when)
         if ctx.on_uploaded:

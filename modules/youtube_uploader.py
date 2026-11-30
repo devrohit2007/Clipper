@@ -15,7 +15,8 @@ from .utilities import ClipperError, ConfigError, redact
 
 log = logging.getLogger("clipper")
 
-SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
+          "https://www.googleapis.com/auth/youtube.readonly"]          # readonly: only to read WHICH channel was signed in
 RETRYABLE_STATUS = {500, 502, 503, 504}
 REDIRECT_URI = "http://localhost:8080/"
 
@@ -67,7 +68,7 @@ def authorize(cfg):
     os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")   # loopback http redirect
     flow = InstalledAppFlow.from_client_secrets_file(cfg.youtube_client_secrets, SCOPES)
     flow.redirect_uri = REDIRECT_URI
-    url, _ = flow.authorization_url(access_type="offline", prompt="consent")
+    url, _ = flow.authorization_url(access_type="offline", prompt="select_account consent")
     print("\nOpen this URL, approve access, then copy the FULL address of the page you land on")
     print("(it will say 'site can't be reached' - that's fine):\n")
     print(url + "\n")
@@ -88,7 +89,8 @@ def load_credentials(cfg, interactive: bool = True):
         except ValueError:
             info = {}
         if info.get("client_id"):
-            creds = Credentials.from_authorized_user_info(info, SCOPES)
+            # an older token keeps the scopes it was given; asking for more on refresh would be refused by Google
+            creds = Credentials.from_authorized_user_info(info, info.get("scopes") or SCOPES[:1])
         elif info.get("refresh_token"):   # token.json written by the old script
             legacy = True
             creds = Credentials(token=info.get("access_token"), refresh_token=info["refresh_token"],
@@ -188,11 +190,25 @@ def web_flow(secrets_path: str, redirect_uri: str):
     from google_auth_oauthlib.flow import Flow
     os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")      # loopback http redirect
     flow = Flow.from_client_secrets_file(secrets_path, scopes=SCOPES, redirect_uri=redirect_uri)
-    url, _state = flow.authorization_url(access_type="offline", prompt="consent")
+    # select_account: always ask WHICH Google account, never silently reuse the one the browser is already in
+    url, _state = flow.authorization_url(access_type="offline", prompt="select_account consent")
     return flow, url
 
 
-def web_flow_finish(flow, code: str, token_file: str) -> None:
+def channel_of(creds) -> Optional[dict]:
+    """The YouTube channel this sign-in uploads to: {"id", "title"}, or None when it cannot be read
+    (a token made before the channel-name permission existed, or no network)."""
+    try:
+        res = build_service(creds).channels().list(part="snippet", mine=True).execute()
+        item = (res.get("items") or [None])[0]
+        return {"id": item["id"], "title": item["snippet"]["title"]} if item else None
+    except Exception as e:
+        log.warning("Could not read the channel name (%s)", type(e).__name__)
+        return None
+
+
+def web_flow_finish(flow, code: str, token_file: str) -> Optional[dict]:
     flow.fetch_token(code=code)
     os.makedirs(os.path.dirname(os.path.abspath(token_file)), exist_ok=True)
     save_token(flow.credentials, token_file)
+    return channel_of(flow.credentials)

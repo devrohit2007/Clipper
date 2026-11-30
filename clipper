@@ -347,7 +347,7 @@ Good to know:
 - Videos uploaded by an API project that has not passed Google's audit can be forced to stay **private**. If your clips
   stay private after their publish time, this is the cause. You can publish them manually in YouTube Studio, or apply
   for Google's audit.
-- Each YouTube channel has its own sign-in. Add more channels on the Accounts screen.
+- Each YouTube channel has its own sign-in. Add more channels under Settings → YouTube channels. Each clip has its own **Upload to channel** menu on its card, and the card shows the channel it was uploaded to. If you sign in with two Google accounts, Google may reuse the first one: press **Sign in again** and choose the right account on Google's screen. Older sign-ins show "Channel name unknown" until you sign in again once.
 
 ---
 
@@ -430,13 +430,15 @@ Three screens along the bottom (phone) or side (desktop): **Create**, **Clips**,
    to give a From and To time (`90`, `1:30` or `1:02:03`).
 2. **What should I make?** *Best moments* (Gemini picks the strongest parts: choose how many and what to look for) or
    *Equal parts* (choose the length of each part; no AI).
-3. **Make it yours**: template, captions (word by word, one line, off), language and style, and for equal parts the
-   Part label (word, colour, total). A live preview made by the real renderer shows the result. For the white tweet
-   template, fill in the name, handle and picture. Choose **Review first** or **Upload automatically**.
+3. **Pick a look**: tap one ready-made look (Classic, Tweet card, Follows the face, Simple, Big bold, No captions) and the
+   preview, made by the real renderer, updates at once. **Captions** is a clear three-way switch: *Word by word*,
+   *One line* or *Off*. **Fine-tune** holds the layout, caption style and language, the tweet card name, handle and
+   picture, the opening hook and your logo (upload it right there). For equal parts a Part label box appears.
+   **Save as a look** keeps your current choices as a new tile; **Use as my default** makes them the start for every
+   new video. Choose **Review first** or **Upload automatically**, and the YouTube channel when you have more than one.
 
-Press **Make clips**. "Save as my defaults" keeps your look for next time. **More** (next to Make clips) holds the rest
-for this video: download quality, how Gemini finds clips, how much of a live stream to use, visibility, YouTube account,
-ignoring saved results.
+Press **Make clips**. **More** (next to Make clips) holds the rest for this video: download quality, how Gemini finds
+clips, how much of a live stream to use, visibility, ignoring saved results.
 
 **Clips**: every job with live progress and a full log. Open a job to see each rendered clip. For each one you can edit the
 title, description, hashtags, category and publish time, the look of that clip (template, captions, tweet text, name,
@@ -444,9 +446,11 @@ handle, picture, caption text) and the caption words; then **Save**, **Re-render
 **Re-render all clips** applies your current Style settings to every clip that is not uploaded yet.
 
 **Settings** opens a short list:
-- **Look and defaults**: every setting, grouped (Look, Parts, Captions, Logo and end screen, Video quality, Audio, Clips,
-  AI, Publishing, Storage), with a live preview. You can save presets and upload music, a logo and fonts.
-- **YouTube accounts**: add channels and sign in to each.
+- **Logo and branding**: upload your logo, pick its corner and size, the tweet card name and the end screen.
+- **Music and sound**: background music, volume, even loudness, cutting silences.
+- **Captions**: colours, size, position and fonts (the quick choices are on Create).
+- **All settings**: every option (clip rules, publishing, AI, storage) with a live preview and saved presets.
+- **YouTube channels**: add channels, sign in to each, and see which channel name each sign-in belongs to.
 - **My videos**: the files you added, free space, remove.
 - **System**: health check (Gemini, Groq, YouTube, FFmpeg, yt-dlp, fonts, disk space), password, clean-up, light or dark.
 
@@ -575,18 +579,18 @@ If you see empty boxes instead of Hindi letters, the font is missing.
 3. Set `CAPTION_FONTS_DIR=~/fonts` in `.env` (on Windows, a full path such as `C:\Users\you\fonts`).
 4. Make sure the font names in `.env` are the fonts' family names.
 
-You can also upload fonts in Settings → Look and defaults.
+You can also upload fonts in Settings → Captions.
 
 ### Music and logo
 
-Put an mp3 or flac in `MUSIC_FILE` and a PNG in `LOGO_FILE`, or upload them in Settings → Look and defaults. Music is lowered under
+Put an mp3 or flac in `MUSIC_FILE` and a PNG in `LOGO_FILE`, or upload them in Settings → Logo and branding and Music and sound. Music is lowered under
 speech automatically.
 
 ---
 
 ## Settings reference
 
-Every item can be set in `.env`. Most can also be changed in Settings → Look and defaults. Full comments are in `.env.example`.
+Every item can be set in `.env`. Most can also be changed in Settings → All settings. Full comments are in `.env.example`.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -769,7 +773,7 @@ It takes several minutes. Tests that need FFmpeg's `ass` filter are skipped if i
 | `video` (default) | Gemini watches the video through its YouTube link and names the moments. Only those parts (plus about 10 s before and 15 s after) are downloaded and transcribed. A one-hour video needs minutes of audio instead of an hour. | Speed, long videos, small phones |
 | `transcript` | The whole audio is downloaded and transcribed first, then Gemini reads the transcript. | Private or unlisted videos, the most exact timing |
 
-Choose it under **More** on Create, in Settings → Look and defaults → Clips, or with `CLIP_FINDER` in `.env`.
+Choose it under **More** on Create, in Settings → All settings → Clips, or with `CLIP_FINDER` in `.env`.
 
 Good to know about `video` mode:
 - Gemini can only watch **public** YouTube videos. If it cannot (private video, no access, quota), Clipper says so in the
