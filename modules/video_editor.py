@@ -11,7 +11,7 @@ import time
 from typing import Optional
 
 from . import templates
-from .utilities import ClipperError, ToolError, file_ok, parse_ts, probe, run, safe_remove
+from .utilities import ClipperError, ToolError, default_font, file_ok, parse_ts, probe, run, safe_remove
 
 log = logging.getLogger("clipper")
 W, H = 1080, 1920
@@ -538,7 +538,8 @@ def make_outro(out: str, cfg) -> str:
 
 def _make_outro(out: str, cfg) -> str:
     lines = [l for l in cfg.outro_lines.split("|")] + ["", "", ""]
-    font = f":fontfile='{ff_path(cfg.outro_font)}'" if cfg.outro_font else ""
+    ff = cfg.outro_font or default_font()          # a font file means drawtext never touches fontconfig
+    font = f":fontfile='{ff_path(ff.replace(chr(92), '/'))}'" if ff else ""
     spec = [(lines[0], 60, "white", 700), (lines[1], 45, "white", 820), (lines[2], 45, "yellow", 900)]
     dts = [f"drawtext=text='{drawtext_escape(t)}':fontcolor={c}:fontsize={sz}:x=(w-text_w)/2:y={y}{font}"
            for t, sz, c, y in spec if t.strip()]

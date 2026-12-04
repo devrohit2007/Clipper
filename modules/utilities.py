@@ -374,13 +374,58 @@ def fmt_ts(seconds: float) -> str:
 # --------------------------------------------------------------------------
 # Subprocess / ffprobe
 # --------------------------------------------------------------------------
+_FC_ENV: Optional[dict] = None
+
+
+def _fontconfig_env() -> dict:
+    env = dict(os.environ)
+    try:
+        import tempfile
+        d = os.path.join(tempfile.gettempdir(), "clipper_fontconfig")
+        os.makedirs(d, exist_ok=True)
+        dirs = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
+                os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")]
+        body = "".join(f"<dir>{x}</dir>" for x in dirs if x and os.path.isdir(x))
+        conf = os.path.join(d, "fonts.conf")
+        with open(conf, "w", encoding="utf-8") as f:
+            f.write('<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>'
+                    f"{body}<cachedir>{os.path.join(d, 'cache')}</cachedir></fontconfig>")
+        env["FONTCONFIG_FILE"] = conf
+        env["FONTCONFIG_PATH"] = d
+    except OSError:
+        pass
+    return env
+
+
+def tool_env() -> Optional[dict]:
+    """Environment for ffmpeg and friends. Windows builds of ffmpeg ship without a fontconfig file and crash
+    (exit 3221225477) as soon as text is drawn, so we hand them a minimal one that points at the Windows fonts."""
+    global _FC_ENV
+    if os.name != "nt" or os.environ.get("FONTCONFIG_FILE"):
+        return None
+    if _FC_ENV is None:
+        _FC_ENV = _fontconfig_env()
+    return _FC_ENV
+
+
+def default_font() -> str:
+    """A font file to give drawtext so it does not need fontconfig. Only used on Windows; elsewhere fontconfig works."""
+    if os.name != "nt":
+        return ""
+    base = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    for name in ("arialbd.ttf", "segoeuib.ttf", "arial.ttf", "segoeui.ttf", "calibrib.ttf"):
+        if os.path.isfile(os.path.join(base, name)):
+            return os.path.join(base, name)
+    return ""
+
+
 def run(cmd: list, *, cwd: Optional[str] = None, timeout: Optional[float] = None,
         check: bool = True) -> subprocess.CompletedProcess:
     cmd = [str(c) for c in cmd]
     log.debug("run: %s", " ".join(shlex.quote(c) for c in cmd))
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, errors="replace")
+                                text=True, errors="replace", env=tool_env())
     except FileNotFoundError:
         raise ToolError(f"'{cmd[0]}' not found. Install it and make sure it is on PATH.") from None
     started = time.monotonic()

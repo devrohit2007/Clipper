@@ -786,3 +786,30 @@ def test_gemini_video_request_shape(monkeypatch):
     assert sent["body"]["generationConfig"]["mediaResolution"] == "MEDIA_RESOLUTION_LOW"
     assert "K" * 10 not in sent["url"] and sent["headers"]["x-goog-api-key"] == "K" * 10
     assert "videoMetadata" not in vs.video_parts("u", "p", 0, 600, whole=True)[0]
+
+
+# ---- Windows: ffmpeg without a fontconfig file crashes when it draws text
+def test_windows_fontconfig_file_points_at_the_fonts_folder(tmp_path, monkeypatch):
+    from modules import utilities
+    fonts = tmp_path / "Windows" / "Fonts"
+    fonts.mkdir(parents=True)
+    monkeypatch.setenv("WINDIR", str(tmp_path / "Windows"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "nothing"))
+    monkeypatch.delenv("FONTCONFIG_FILE", raising=False)
+    env = utilities._fontconfig_env()
+    conf = open(env["FONTCONFIG_FILE"], encoding="utf-8").read()
+    assert f"<dir>{fonts}</dir>" in conf and "nothing" not in conf and "<cachedir>" in conf
+    assert env["FONTCONFIG_PATH"] == os.path.dirname(env["FONTCONFIG_FILE"])
+    assert utilities.tool_env() is None                      # not Windows here: the environment is left alone
+
+
+def test_outro_text_uses_a_font_file_when_one_is_known(tmp_path, monkeypatch):
+    from modules import video_editor
+    from modules.utilities import Config
+    seen = {}
+    monkeypatch.setattr(video_editor, "default_font", lambda: r"C:\Windows\Fonts\arialbd.ttf")
+    monkeypatch.setattr(video_editor, "run", lambda cmd, **k: seen.setdefault("cmd", cmd) and open(cmd[-1], "wb").write(b"x" * 2000))
+    cfg = Config(); cfg.outro_lines = "Thanks|Subscribe"; cfg.outro_font = ""
+    video_editor._make_outro(str(tmp_path / "o.mp4"), cfg)
+    vf = seen["cmd"][seen["cmd"].index("-vf") + 1]
+    assert "fontfile='C\\:/Windows/Fonts/arialbd.ttf'" in vf
