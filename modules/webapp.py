@@ -287,6 +287,8 @@ class App:
                 self.store.update_job(jid, options={k: v for k, v in job["options"].items() if k != "fresh"})
                 res = pipeline.run_job(ctx)
                 log.info("Job finished: rendered %(rendered)d, uploaded %(uploaded)d of %(total)d", res)
+            elif kind == "captions":
+                pipeline.caption_video(ctx, job["options"].get("cap_look") or "box")
             elif kind in ("rerender", "recaption"):
                 pipeline.rerender(ctx, cid, regenerate_captions=(kind == "recaption"))
             elif kind == "upload":
@@ -310,11 +312,14 @@ class App:
         fresh = self.store.job(jid)
         if not fresh:
             return
-        if status == "cancelled" and kind == "pipeline":
+        if status == "cancelled" and kind in ("pipeline", "captions"):
             self.store.update_job(jid, status="cancelled", message="Cancelled", progress=fresh["progress"])
             return
-        if status == "failed" and kind == "pipeline":
+        if status == "failed" and kind in ("pipeline", "captions"):
             self.store.update_job(jid, status="failed", error=err, message="Failed")
+            return
+        if kind == "captions":
+            self.store.update_job(jid, status="done", stage="", message="", progress=100, error="")
             return
         new = compute_status(fresh["data"])
         self.store.update_job(jid, status=new, stage="", message="", progress=100 if new == "done" else fresh["progress"],
@@ -362,6 +367,10 @@ class App:
 
     def remove_job_files(self, job: dict) -> None:
         data = job["data"]
+        done = data.get("captioned")
+        if done:
+            base = os.path.realpath(os.path.join(self.cfg_for(job).output_dir, "captioned")) + os.sep
+            safe_remove(*[f for f in (done.get("file"), done.get("srt")) if f and os.path.realpath(f).startswith(base)])
         info = data.get("info")
         if not info:
             return
@@ -522,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(p)[0] or "application/octet-stream"
         self._send(200, open(p, "rb").read(), ctype + ("; charset=utf-8" if ctype.startswith("text") or "javascript" in ctype else ""))
 
-    def send_file_range(self, path: str, ctype: str) -> None:
+    def send_file_range(self, path: str, ctype: str, download: str = "") -> None:
         size = os.path.getsize(path)
         start, end, status = 0, size - 1, 200
         rng = self.headers.get("Range")
@@ -554,6 +563,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if download:
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(download))
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
@@ -869,7 +880,7 @@ def r_retry(req, jid):
     if app.store.pending_tasks(jid):
         raise HttpError(409, "This job is already running")
     app.store.update_job(jid, status="queued", error="", message="", progress=0)
-    app.enqueue("pipeline", jid)
+    app.enqueue("captions" if app.store.job(jid)["options"].get("tool") == "captions" else "pipeline", jid)
     return 200, {"ok": True}
 
 
@@ -1029,6 +1040,43 @@ def r_media(req, jid, cid):
     if not os.path.realpath(f).startswith(clips_dir + os.sep):
         raise HttpError(403, "Not allowed")
     req.h.send_file_range(f, "video/mp4")
+
+
+# ============================================================================ routes: captions for any video
+@route("POST", "/api/captions")
+def r_create_captions(req):
+    body = req.json()
+    local = resolve_video(req.app, str(body.get("file") or ""), str(body.get("path") or ""))
+    look = str(body.get("look") or "box")
+    if look not in ("box", "outline"):
+        raise HttpError(400, "Look must be box or outline")
+    try:
+        lang = settings.coerce("caption_language", body.get("language") or "auto")
+        opts = {"tool": "captions", "local_file": local, "caption_language": lang, "cap_look": look}
+        settings.build_config(req.app.store.get_overrides(), opts)
+    except ConfigError as e:
+        raise HttpError(400, str(e)) from None
+    jid = req.app.store.create_job(local, opts)
+    req.app.enqueue("captions", jid)
+    return 201, {"id": jid}
+
+
+@route("GET", r"/media/captions/(\d+)/(video|srt)")
+def r_captions_file(req, jid, which):
+    app = req.app
+    job = app.store.job(int(jid))
+    done = ((job or {}).get("data") or {}).get("captioned") or {}
+    f = done.get("file" if which == "video" else "srt")
+    if not f or not os.path.isfile(f):
+        raise HttpError(404, "File not found")
+    base = os.path.realpath(os.path.join(app.cfg_for(job).output_dir, "captioned")) + os.sep
+    if not os.path.realpath(f).startswith(base):
+        raise HttpError(403, "Not allowed")
+    name = done.get("name") or os.path.basename(f)
+    if which == "srt":
+        name = os.path.splitext(name)[0] + ".srt"
+    dl = name if req.q.get("dl") else ""
+    req.h.send_file_range(f, "video/mp4" if which == "video" else "text/plain; charset=utf-8", dl)
 
 
 # ============================================================================ routes: accounts

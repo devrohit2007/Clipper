@@ -324,3 +324,50 @@ def generate_srt(words: list[dict], line_chars: int = 28) -> str:
         text = "\n".join(" ".join(texts[j] for j in line) for line in _lines(texts, line_chars))
         out.append(f"{i}\n{_srt_t(page[0]['s'])} --> {_srt_t(page[-1]['e'])}\n{text}\n")
     return "\n".join(out)
+
+
+# ---------------------------------------------------------------- subtitles for any video (keeps its own size)
+def subtitle_metrics(width: int, height: int) -> dict:
+    """Text size, line length and margins that suit a frame of any shape (landscape, square, portrait)."""
+    short = min(width, height)
+    size = max(18, min(96, round(short * 0.045)))
+    chars = int(width * 0.84 / (size * 0.52))
+    return {"size": size, "line_chars": max(16, min(72, chars)), "margin_v": round(height * 0.06),
+            "margin_h": round(width * 0.08), "pad": max(4, round(size * 0.22))}
+
+
+def generate_subtitle_ass(words: list[dict], width: int, height: int, look: str = "box", *,
+                          font: str = "Noto Sans", font_hindi: str = "Noto Sans Devanagari") -> str:
+    """Plain, professional subtitles at the bottom of the frame: white text, two lines at most, no animation.
+    look 'box' = on a dark translucent bar, 'outline' = thin black outline only."""
+    m = subtitle_metrics(width, height)
+
+    def style(name: str, fontname: str) -> str:
+        if look == "outline":
+            border, outline, shadow, back = 1, max(2, round(m["size"] / 14)), 1, ass_color("#000000", 0x80)
+            outc = ass_color("#000000")
+        else:
+            border, outline, shadow, back = 3, m["pad"], 0, ass_color("#000000", 0xFF)
+            outc = ass_color("#000000", 0x40)          # in a box style libass fills the box with the outline colour
+        return (f"Style: {name},{fontname},{m['size']},{ass_color('#FFFFFF')},{ass_color('#FFFFFF')},{outc},{back},"
+                f"0,0,0,0,100,100,0,0,{border},{outline},{shadow},2,{m['margin_h']},{m['margin_h']},{m['margin_v']},1")
+
+    out = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
+           "WrapStyle: 2", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
+           "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,"
+           "Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,"
+           "MarginV,Encoding",
+           style("Sub", font), style("SubHi", font_hindi), "",
+           "[Events]", "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text"]
+    pages = paginate(words, m["line_chars"], 2)
+    for i, page in enumerate(pages):
+        texts = [_esc(w["w"]) for w in page]
+        body = "\\N".join(" ".join(texts[j] for j in line) for line in _lines(texts, m["line_chars"]))
+        start = max(0.0, page[0]["s"] - 0.05)
+        end = page[-1]["e"] + 0.35
+        if i + 1 < len(pages):
+            end = min(end, pages[i + 1][0]["s"] - 0.02)
+        end = max(end, page[-1]["e"], start + 0.2)
+        sname = "SubHi" if DEVANAGARI.search(body) else "Sub"
+        out.append(f"Dialogue: 0,{_t(start)},{_t(end)},{sname},,0,0,0,,{body}")
+    return "\n".join(out) + "\n"

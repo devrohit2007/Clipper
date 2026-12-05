@@ -776,3 +776,92 @@ def discard_clip(ctx: Ctx, clip_id: str) -> None:
         final, work = clip_paths(ctx, info, clip_id)
         safe_remove(final, work)
     ctx.state.update_clip(clip_id, status="discarded", file="")
+
+
+# ----------------------------------------------------------------------------- captions for any video
+def display_size(path: str, p: Optional[dict] = None) -> tuple[int, int]:
+    """Width and height as the video is shown (phone videos are often stored sideways with a rotation flag)."""
+    p = p or probe(path)
+    w, h = p["width"], p["height"]
+    try:
+        out = json.loads(video_editor.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                           "stream_side_data=rotation:stream_tags=rotate", "-print_format", "json",
+                                           path]).stdout or "{}")
+        st = (out.get("streams") or [{}])[0]
+        rot = next((float(d["rotation"]) for d in st.get("side_data_list", []) if "rotation" in d), None)
+        if rot is None and st.get("tags", {}).get("rotate"):
+            rot = float(st["tags"]["rotate"])
+        if rot is not None and int(abs(rot)) % 180 == 90:
+            w, h = h, w
+    except (ClipperError, ValueError, KeyError, TypeError):
+        pass
+    return w, h
+
+
+def caption_video(ctx: Ctx, look: str = "box") -> dict:
+    """Add captions (Whisper) to a video and keep its size, shape and quality. Result goes to <output>/captioned."""
+    cfg, src = ctx.cfg, ctx.url
+    info = video_editor.local_info(src)
+    p = probe(src)
+    if not p["has_audio"]:
+        raise ClipperError("This video has no sound, so there is nothing to caption.")
+    w, h = display_size(src, p)
+    if ctx.on_info:
+        ctx.on_info({"title": info["title"], "id": info["id"]})
+    outdir = os.path.join(cfg.output_dir, "captioned")
+    work = os.path.join(outdir, f".{ctx.tag}work")
+    os.makedirs(work, exist_ok=True)
+    cache = os.path.join(work, "transcript.json")
+    tr = _read_json(cache)
+    if not tr:
+        ctx.progress("audio", 5, "Getting the sound")
+        audio = transcription.extract_audio(src, os.path.join(work, "audio.flac"))
+        ctx.check_cancel()
+        ctx.progress("transcribe", 12, "Listening to the speech (Whisper)")
+        tr = transcription.transcribe(audio, cfg, ctx.client, p["duration"], work)
+        safe_remove(audio)
+        with open(cache, "w", encoding="utf-8") as f:
+            json.dump(tr, f, ensure_ascii=False)
+    ctx.check_cancel()
+    ctx.progress("captions", 55, "Preparing the captions")
+    phrases, notes = caption_lang.make_plan(tr, {"start": 0.0, "end": p["duration"]}, cfg.caption_language, ctx.ask_json)
+    for n in notes:
+        log.warning("captions: %s", n)
+    words = caption_lang.flatten(phrases)
+    if not words:
+        raise ClipperError("No speech was found in this video.")
+    ass = captions.generate_subtitle_ass(words, w, h, look, font=cfg.caption_font, font_hindi=cfg.caption_font_hindi)
+    ass_name = "subs.ass"
+    with open(os.path.join(work, ass_name), "w", encoding="utf-8") as f:
+        f.write(ass)
+    slug = os.path.splitext(os.path.basename(src))[0]
+    safe = "".join(c if c.isalnum() or c in "-_ ." else "_" for c in slug).strip(" .")[:60] or "video"
+    final = os.path.join(outdir, f"{ctx.tag}{safe}-captioned.mp4")
+    srt = os.path.join(outdir, f"{ctx.tag}{safe}-captioned.srt")
+    with open(srt, "w", encoding="utf-8") as f:
+        f.write(captions.generate_srt(words, captions.subtitle_metrics(w, h)["line_chars"]))
+    ctx.check_cancel()
+    ctx.progress("render", 62, "Adding the captions to the video (this takes a while for long videos)")
+    from .video_editor import ff_path
+    vf = []
+    if p["width"] % 2 or p["height"] % 2:                      # H.264 needs even sizes; this changes at most 1 pixel
+        vf.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    fonts = [d for d in (cfg.caption_fonts_dir,) if d and os.path.isdir(d)]
+    vf.append(f"ass={ass_name}" + (f":fontsdir='{ff_path(fonts[0])}'" if fonts else ""))
+    tmp = final + ".part.mp4"
+    try:
+        video_editor.run(["ffmpeg", "-y", "-i", os.path.abspath(src), "-vf", ",".join(vf), "-map", "0:v:0", "-map", "0:a:0?",
+                          "-c:v", "libx264", "-preset", cfg.x264_preset, "-crf", "18", "-pix_fmt", "yuv420p",
+                          "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", os.path.abspath(tmp)], cwd=work)
+        if not file_ok(tmp):
+            raise ClipperError("Could not write the captioned video.")
+        os.replace(tmp, final)
+    finally:
+        safe_remove(tmp)
+    safe_remove(work)
+    res = {"file": final, "srt": srt, "name": f"{safe}-captioned.mp4", "width": w, "height": h,
+           "duration": p["duration"], "words": len(words), "language": tr.get("language", ""),
+           "engine": tr.get("engine", ""), "look": look, "size": os.path.getsize(final)}
+    ctx.state.set(captioned=res)
+    log.info("Captioned video ready: %dx%d, %d words, speech language %s", w, h, len(words), res["language"])
+    return res

@@ -18,6 +18,9 @@ from test_server import UI, free_port  # noqa: E402
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 
 
+LAST = {}
+
+
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     for k in list(os.environ):
@@ -28,6 +31,7 @@ def site(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     port = free_port()
     app = webapp.App(str(tmp_path / "data"), UI, "127.0.0.1", port)
+    LAST["app"] = app
     httpd = webapp.Server(("127.0.0.1", port), app)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     vid = tmp_path / "talk video.mp4"
@@ -158,7 +162,7 @@ def test_settings_hub_and_old_links_still_work(site):
     assert pg.url.endswith("#/settings/look")
     pg.goto(url + "#/setup")
     pg.wait_for_selector("text=Health check")
-    assert pg.locator("nav.tabs a").count() == 3
+    assert pg.locator("nav.tabs a").count() == 4
     assert pg.get_attribute("nav.tabs a[data-tab=settings]", "aria-current") == "page"
 
 
@@ -227,3 +231,37 @@ def test_settings_pages_are_split_by_topic(site):
     pg.goto(url + "#/settings/captions")
     pg.wait_for_selector("text=Characters per line")
     assert pg.is_hidden("text=Background music")
+
+
+def test_captions_tab_adds_captions_to_an_uploaded_video(site, monkeypatch):
+    from modules import transcription
+    words = "Hello and welcome to this short test of the caption maker today".split()
+    seg = [{"start": i * 0.5, "end": i * 0.5 + 0.4, "word": w} for i, w in enumerate(words)]
+    monkeypatch.setattr(transcription, "transcribe", lambda *a, **k: {
+        "language": "en", "duration": 125, "engine": "fake", "word_level": True,
+        "segments": [{"start": 0, "end": 6, "text": " ".join(words), "words": seg}]})
+    url, browser, vid = site
+    LAST["app"].start_worker()                              # this test needs the real worker
+    pg = browser.new_page(viewport={"width": 390, "height": 800})
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.goto(url + "#/captions")
+    pg.wait_for_selector("h1:has-text('Captions')")
+    assert pg.get_attribute("nav.tabs a[data-tab=captions]", "aria-current") == "page"
+    assert pg.is_disabled("button:has-text('Add captions')")
+    pg.set_input_files("input[type=file]", str(vid))
+    pg.wait_for_selector("text=Ready")
+    assert pg.is_enabled("button:has-text('Add captions')")
+    pg.click("button[data-k=outline]")
+    pg.click("button:has-text('Add captions')")
+    pg.wait_for_selector("a:has-text('Download video')", timeout=120000)
+    assert pg.is_visible("video.capvid") and pg.is_visible("text=320×180")
+    assert "dl=1" in pg.get_attribute("a:has-text('Download video')", "href")
+    pg.goto(url + "#/clips")                                # captioned videos stay out of the clips list
+    pg.wait_for_selector("text=No clips yet")
+    pg.goto(url + "#/captions")
+    pg.wait_for_selector("a:has-text('Download .srt')")
+    pg.once("dialog", lambda d: d.accept())
+    pg.click("button:has-text('Delete')")
+    pg.wait_for_selector("text=Videos you caption appear here")
+    assert errs == []

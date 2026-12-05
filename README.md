@@ -27,7 +27,7 @@ runs on your own machine (`http://localhost:8000`), or from the command line.
 6. [Configure](#configure)
 7. [Run it](#run-it)
 8. [Using the web app](#using-the-web-app) · [Time range, your own videos, equal parts](#time-range-your-own-videos-and-equal-parts)
-9. [Command line](#command-line)
+9. [Captions tab](#captions-tab-add-captions-to-any-video) · [Command line](#command-line)
 10. [Templates, captions and quality](#templates-captions-and-quality)
 11. [Live streams](#live-streams)
 12. [Optional extras](#optional-extras): face follow · local transcription · fonts · music and logo
@@ -51,6 +51,8 @@ runs on your own machine (`http://localhost:8000`), or from the command line.
 - **Your own videos.** Upload a file (or type its path on the computer running Clipper) and cut clips from it.
 - **Equal parts, no AI.** Cut a video, or a time range of it, into Part 1, Part 2, Part 3... with a Part label at the
   top-left (or inside the tweet card). Works without any key, captions optional.
+- **Captions for any video.** Upload a video, get the same video back with plain captions at the bottom. Same size,
+  same shape, nothing cropped (see [Captions tab](#captions-tab-add-captions-to-any-video)).
 - **Four looks (templates).** Blurred background (default), white page with a tweet-style card, plain black, or
   full screen that follows the speaker's face.
 - **Captions.** Word by word (karaoke style, five styles), one fixed line for the whole clip, or none. Works for
@@ -423,7 +425,7 @@ on a network you trust.
 
 ## Using the web app
 
-Three screens along the bottom (phone) or side (desktop): **Create**, **Clips**, **Settings**.
+Four screens along the bottom (phone) or side (desktop): **Create**, **Clips**, **Captions**, **Settings**.
 
 **Create** is one screen with three steps:
 1. **Pick the video**: a YouTube link (a live stream works too) or **My video file**. Tick *Use only part of the video*
@@ -480,6 +482,21 @@ How it behaves:
 - The clip file is deleted from your device only after YouTube confirms the upload.
 
 ---
+
+### Captions tab: add captions to any video
+
+Use this when you only want captions, not short clips.
+1. Open **Captions**, tap **Choose a video file** (or pick one you added before, or type a path on the computer running
+   Clipper).
+2. Pick **Dark bar** (white text on a dark bar, easy to read on any video) or **Outline only**, and the caption language.
+3. Tap **Add captions**. When it is finished you can play the result and **Download video** or **Download .srt**.
+
+The video keeps its own size, shape and frame rate. A landscape 1920x1080 video stays 1920x1080, a vertical one stays
+vertical. Only the captions are added (the video is re-encoded once at high quality, and the sound is kept). The speech
+is read with Whisper: your own computer's `faster-whisper` if installed, otherwise Groq (`GROQ_API_KEY`, free). Long
+videos take a while, because every frame is written again; the job continues if you close the page, and if it fails
+**Try again** reuses the speech that was already read. Results are saved in `output/captioned/`. These jobs do not show
+on the Clips screen.
 
 ## Command line
 
@@ -747,7 +764,7 @@ modules/            the code: pipeline, video_editor, captions, templates,
                     youtube_uploader, scheduling, store, settings, webapp, utilities
 ui/                 the web app (plain HTML, CSS, JavaScript; no build step)
 termux-boot/        optional start-on-boot script for Termux
-tests/              automated tests (test_parts.py: ranges, own files, equal parts; test_ui.py: the Create screen in a browser)
+tests/              automated tests (test_parts.py: ranges, own files, equal parts; test_captions_tab.py: captions for any video; test_ui.py: the screens in a browser)
 ```
 
 ---

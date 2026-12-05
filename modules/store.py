@@ -143,12 +143,18 @@ class Store:
 
     def jobs(self, limit: int = 100) -> list[dict]:
         with self.conn() as c:
-            rows = c.execute("SELECT id,url,title,video_id,status,stage,progress,message,error,created,updated,data "
+            rows = c.execute("SELECT id,url,title,video_id,status,stage,progress,message,error,created,updated,data,options "
                              "FROM jobs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         out = []
         for r in rows:
             d = dict(r)
             data = json.loads(d.pop("data"))
+            opts = json.loads(d.pop("options") or "{}")
+            d["tool"] = opts.get("tool", "")
+            if d["tool"] == "captions":
+                done = data.get("captioned") or {}
+                d["captions"] = {"look": opts.get("cap_look", "box"), "language": opts.get("caption_language", "auto"),
+                                 **{k: done.get(k) for k in ("name", "width", "height", "duration", "words", "size") if k in done}}
             clips = data.get("clips", {})
             d["clip_count"] = len(data.get("plan", []))
             d["uploaded"] = sum(1 for c in clips.values() if c.get("status") == "uploaded")

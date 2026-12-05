@@ -99,7 +99,7 @@ async function pollStatus() {
 setInterval(pollStatus, 5000);
 
 // ---------------------------------------------------------------- router
-const ROUTES = { create: pageCreate, clips: pageClips, job: pageJob, settings: pageSettings };
+const ROUTES = { create: pageCreate, clips: pageClips, captions: pageCaptions, job: pageJob, settings: pageSettings };
 const OLD_ROUTES = { style: "settings/look", accounts: "settings/accounts", setup: "settings/system" };
 function clearTimers() { timers.forEach(clearInterval); timers = []; }
 function every(ms, fn, token) { timers.push(setInterval(() => { if (token === routeToken) fn(); }, ms)); }
@@ -512,7 +512,7 @@ async function pageCreate(view, _p, token) {
 // ---------------------------------------------------------------- Clips list
 async function pageClips(view, _p, token) {
   const draw = async () => {
-    const { jobs } = await api("GET", "/api/jobs");
+    const jobs = (await api("GET", "/api/jobs")).jobs.filter((j) => j.tool !== "captions");
     if (token !== routeToken) return;
     const list = jobs.length ? jobs.map((j) => h("a", { class: "job", href: "#/job/" + j.id },
       h("div", { class: "row" }, h("div", { class: "t grow", text: j.title || j.url }), pill(j.status)),
@@ -523,6 +523,89 @@ async function pageClips(view, _p, token) {
       : h("div", { class: "empty" }, h("p", { text: "No clips yet. Paste a YouTube link to start." }), h("a", { href: "#/create", text: "Create clips" }));
     view.replaceChildren(h("header", { class: "page" }, h("h1", { text: "Clips" }), h("a", { href: "#/create", text: "New" })), h("div", { class: "card flat" }, list));
   };
+  await draw();
+  every(2500, () => draw().catch(() => {}), token);
+}
+
+// ---------------------------------------------------------------- Captions for any video
+async function pageCaptions(view, _p, token) {
+  const vids = (await api("GET", "/api/videos")).videos;
+  const langs = (S.schema.find((f) => f.key === "caption_language") || { choices: [["auto", "As spoken"]] }).choices;
+  const pick = { file: "", look: "box", lang: "auto" };
+  const fileIn = h("input", { type: "file", class: "hidden", accept: "video/*,.mkv,.mp4,.mov,.webm" });
+  const meter = h("div", { class: "meter hidden" }, h("i", {}));
+  const fileBox = h("div", { class: "stack" });
+  const earlier = h("select", { onchange: (e) => { pick.file = e.target.value; drawFile(); } });
+  const pathIn = h("input", { type: "text", placeholder: "/storage/emulated/0/Movies/video.mp4", autocomplete: "off", spellcheck: "false" });
+  const go = h("button", { type: "button", class: "primary big", text: "Add captions", disabled: true });
+  function drawFile() {
+    const sel = vids.find((q) => q.name === pick.file);
+    go.disabled = !sel && !pathIn.value.trim();
+    fileBox.replaceChildren(
+      sel ? h("div", { class: "picked" }, h("span", { class: "pill done", text: "Ready" }), h("b", { text: sel.name }), h("span", { class: "muted small", text: `${fmtDur(sel.duration)} · ${fmtSize(sel.size)}` }),
+        h("button", { type: "button", class: "sm ghost", text: "Change", onclick: () => fileIn.click() })) : h("button", { type: "button", onclick: () => fileIn.click(), text: "Choose a video file" }),
+      meter,
+      vids.length ? h("label", { class: "f", style: "width:100%" }, h("span", { class: "l", text: "Or use one you added before" }),
+        (earlier.replaceChildren(option("", "Pick a video...", !pick.file), ...vids.map((q) => option(q.name, `${q.name} (${fmtDur(q.duration)})`, q.name === pick.file))), earlier)) : null,
+      h("details", {}, h("summary", { class: "small muted", style: "cursor:pointer", text: "The video is on the computer running Clipper? Type its path" }),
+        h("div", { style: "margin-top:8px" }, pathIn)));
+  }
+  pathIn.addEventListener("input", () => { go.disabled = !pick.file && !pathIn.value.trim(); });
+  fileIn.addEventListener("change", guard(async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    meter.classList.remove("hidden"); meter.firstChild.style.width = "0%";
+    try {
+      const r = await uploadVideo(f, (x) => (meter.firstChild.style.width = Math.round(x * 100) + "%"));
+      vids.unshift({ name: r.name, size: r.size, duration: r.duration }); pick.file = r.name; drawFile(); toast("Video added");
+    } finally { meter.classList.add("hidden"); fileIn.value = ""; }
+  }));
+  const looks = h("div", { class: "opts", role: "group", "aria-label": "Caption look" });
+  const paintLooks = () => looks.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.k === pick.look)));
+  [["box", "Dark bar", "White text on a dark bar at the bottom. Easy to read on any video."], ["outline", "Outline only", "White text with a thin black outline, no bar."]]
+    .forEach(([k, t, d]) => looks.append(h("button", { type: "button", "data-k": k, onclick: () => { pick.look = k; paintLooks(); } }, h("b", { text: t }), h("span", { text: d }))));
+  paintLooks();
+  const lang = h("select", { onchange: (e) => (pick.lang = e.target.value) }, ...langs.map(([v, l]) => option(v, l, v === pick.lang)));
+  go.addEventListener("click", guard(async () => {
+    const body = { language: pick.lang, look: pick.look };
+    if (pick.file) body.file = pick.file; else body.path = pathIn.value.trim();
+    await api("POST", "/api/captions", body);
+    toast("Started. It appears below.");
+    pick.file = ""; pathIn.value = ""; drawFile(); await draw();
+  }));
+  const listBox = h("div", { class: "stack" });
+  async function draw() {
+    const jobs = (await api("GET", "/api/jobs")).jobs.filter((j) => j.tool === "captions");
+    if (token !== routeToken) return;
+    const same = listBox.dataset.sig === JSON.stringify(jobs.map((j) => [j.id, j.status, j.progress, j.message, j.error]));
+    if (same) return;                                       // do not rebuild a video the person is watching
+    listBox.dataset.sig = JSON.stringify(jobs.map((j) => [j.id, j.status, j.progress, j.message, j.error]));
+    listBox.replaceChildren(...(jobs.length ? jobs.map((j) => card(j)) : [h("div", { class: "empty" }, h("p", { text: "Videos you caption appear here." }))]));
+  }
+  function card(j) {
+    const active = j.status === "running" || j.status === "queued", c = j.captions || {}, done = j.status === "done";
+    const act = (label, fn, cls) => h("button", { class: cls || "", text: label, onclick: guard(async () => { await fn(); listBox.dataset.sig = ""; await draw(); }) });
+    return h("div", { class: "card stack" },
+      h("div", { class: "row" }, h("div", { class: "t grow", text: j.title || "Video" }), pill(j.status)),
+      active ? h("div", { class: "stack", style: "gap:6px" }, h("div", { class: "bar" }, h("i", { style: `width:${j.progress}%` })), h("div", { class: "small muted", text: j.message || STATUS_LABEL[j.status] })) : null,
+      j.error ? h("div", { class: "small", style: "color:var(--bad)", text: j.error }) : null,
+      done ? h("video", { class: "capvid", controls: true, preload: "metadata", playsinline: true, src: `/media/captions/${j.id}/video` }) : null,
+      done ? h("div", { class: "small muted", text: `${c.width}×${c.height} (same as your video) · ${fmtDur(c.duration || 0)} · ${c.words} words · ${fmtSize(c.size || 0)}` }) : null,
+      h("div", { class: "row" },
+        done ? h("a", { class: "btn primary", href: `/media/captions/${j.id}/video?dl=1`, download: "", text: "Download video" }) : null,
+        done ? h("a", { class: "btn", href: `/media/captions/${j.id}/srt?dl=1`, download: "", text: "Download .srt" }) : null,
+        active ? act("Cancel", () => api("POST", `/api/jobs/${j.id}/cancel`), "danger") : null,
+        !active && (j.status === "failed" || j.status === "cancelled") ? act("Try again", () => api("POST", `/api/jobs/${j.id}/retry`), "primary") : null,
+        !active ? act("Delete", async () => { if (confirm("Delete this captioned video?")) await api("DELETE", `/api/jobs/${j.id}`); }, "danger ghost") : null));
+  }
+  view.replaceChildren(
+    h("header", { class: "page" }, h("h1", { text: "Captions" })),
+    h("p", { class: "small muted", style: "margin:0 0 14px", text: "Add captions to any video. It keeps its own size and shape. Speech is read with Whisper." }),
+    h("div", { class: "card stack" }, h("h2", { text: "1. Choose your video" }), fileBox, fileIn),
+    h("div", { class: "card stack" }, h("h2", { text: "2. Pick how it looks" }), looks,
+      h("label", { class: "f" }, h("span", { class: "l", text: "Caption language" }), lang)),
+    go,
+    h("h2", { style: "margin:22px 0 10px", text: "Your captioned videos" }), listBox);
+  drawFile();
   await draw();
   every(2500, () => draw().catch(() => {}), token);
 }
